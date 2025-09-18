@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>いまココ天気</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans JP',sans-serif;background:#0b0b0f;color:#fff;display:flex;flex-direction:column;align-items:center;min-height:100dvh}
+  header{padding:16px 20px}
+  main{width:min(720px,92vw);display:flex;flex-direction:column;gap:16px}
+  .card{border:1px solid #1f2430;background:linear-gradient(180deg,#0f1420,#0b0b0f);border-radius:16px;padding:16px}
+  button{padding:12px 16px;border-radius:10px;border:1px solid #2a3347;background:#111827;color:#fff;font-size:16px;cursor:pointer}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  .muted{color:#9ab}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+  .pill{border:1px solid #2a3347;border-radius:12px;padding:10px;background:#121827}
+</style>
+</head>
+<body>
+  <header><h1>いまココ天気</h1></header>
+  <main>
+    <div class="card">
+      <div class="row">
+        <button id="get">この場所の天気を表示</button>
+        <span class="muted" id="status">位置情報は端末の許可が必要です</span>
+      </div>
+    </div>
+
+    <div id="result" class="card" hidden>
+      <h2 id="place">—</h2>
+      <p class="muted" id="coords">—</p>
+      <div id="current" class="grid"></div>
+    </div>
+
+    <div id="hourly" class="card" hidden>
+      <h3>この先24時間（気温）</h3>
+      <div id="hours" class="grid"></div>
+    </div>
+
+    <footer class="card muted">
+      データ：Open-Meteo（無料・APIキー不要） / 位置情報は端末上でのみ使用します
+    </footer>
+  </main>
+
+<script>
+const $ = s => document.querySelector(s);
+const statusEl = $('#status');
+const result = $('#result');
+const hourly = $('#hourly');
+
+const codeJP = {
+  0:"快晴",1:"晴れ",2:"薄曇り",3:"曇り",
+  45:"霧",48:"霧（着氷）",
+  51:"霧雨(弱)",53:"霧雨(中)",55:"霧雨(強)",
+  56:"着氷霧雨(弱)",57:"着氷霧雨(強)",
+  61:"雨(弱)",63:"雨(中)",65:"雨(強)",
+  66:"着氷雨(弱)",67:"着氷雨(強)",
+  71:"雪(弱)",73:"雪(中)",75:"雪(強)",
+  77:"雪粒",
+  80:"にわか雨(弱)",81:"にわか雨(中)",82:"にわか雨(強)",
+  85:"にわか雪(弱)",86:"にわか雪(強)",
+  95:"雷雨",96:"ひょう(弱い雷雨)",99:"ひょう(強い雷雨)"
+};
+
+async function fetchWeather(lat, lon){
+  // 現況＋24h
+  const url = new URL("https://api.open-meteo.com/v1/forecast");
+  url.search = new URLSearchParams({
+    latitude: lat, longitude: lon,
+    current: "temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m",
+    hourly: "temperature_2m",
+    forecast_days: 1,
+    timezone: "auto"
+  }).toString();
+
+  const res = await fetch(url);
+  if(!res.ok) throw new Error("天気の取得に失敗しました");
+  return res.json();
+}
+
+async function reverseGeocode(lat, lon){
+  const url = new URL("https://geocoding-api.open-meteo.com/v1/reverse");
+  url.search = new URLSearchParams({latitude: lat, longitude: lon, language: "ja"}).toString();
+  const res = await fetch(url);
+  if(!res.ok) return null;
+  const js = await res.json();
+  return js?.results?.[0] || null;
+}
+
+function pill(label, value){
+  const div = document.createElement('div');
+  div.className = 'pill';
+  div.innerHTML = `<div class="muted" style="font-size:12px">${label}</div><div style="font-size:20px;font-weight:700">${value}</div>`;
+  return div;
+}
+
+function renderCurrent(js, place, lat, lon){
+  $('#place').textContent = place || '現在地';
+  $('#coords').textContent = `lat ${lat.toFixed(4)}, lon ${lon.toFixed(4)}`;
+  const c = js.current;
+  const grid = $('#current'); grid.innerHTML = "";
+  grid.append(
+    pill('天気', codeJP[c.weather_code] ?? `コード ${c.weather_code}`),
+    pill('気温', `${c.temperature_2m}°C`),
+    pill('湿度', `${c.relative_humidity_2m}%`),
+    pill('降水量(直近1h)', `${c.precipitation ?? 0} mm`),
+    pill('風速', `${c.wind_speed_10m} m/s`)
+  );
+  result.hidden = false;
+}
+
+function renderHourly(js){
+  const times = js.hourly.time;
+  const temps = js.hourly.temperature_2m;
+  const now = new Date();
+  const list = [];
+  for(let i=0;i<times.length;i++){
+    const t = new Date(times[i]);
+    if(t - now >= 0 && list.length < 24){
+      list.push({t, temp: temps[i]});
+    }
+  }
+  const box = $('#hours'); box.innerHTML = "";
+  list.forEach(({t,temp})=>{
+    const d = document.createElement('div');
+    d.className = 'pill';
+    d.innerHTML = `<div class="muted" style="font-size:12px">${t.getHours().toString().padStart(2,'0')}:00</div>
+                   <div style="font-size:20px;font-weight:700">${temp}°C</div>`;
+    box.appendChild(d);
+  });
+  hourly.hidden = false;
+}
+
+async function showWeatherByGeo(){
+  statusEl.textContent = "位置情報を取得中…";
+  try{
+    const pos = await new Promise((ok, err)=>{
+      navigator.geolocation.getCurrentPosition(ok, err, {enableHighAccuracy:true, timeout:10000});
+    });
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+
+    statusEl.textContent = "天気を取得中…";
+    const [place, wx] = await Promise.all([
+      reverseGeocode(lat, lon),
+      fetchWeather(lat, lon)
+    ]);
+    renderCurrent(wx, place?.name || place?.admin1 || '現在地', lat, lon);
+    renderHourly(wx);
+    statusEl.textContent = "取得完了";
+  }catch(e){
+    console.error(e);
+    statusEl.textContent = "位置情報の許可が得られませんでした。東京の天気を表示します。";
+    // 東京駅あたりの緯度経度
+    const lat = 35.6812, lon = 139.7671;
+    const [place, wx] = await Promise.all([
+      reverseGeocode(lat, lon),
+      fetchWeather(lat, lon)
+    ]);
+    renderCurrent(wx, place?.name || '東京', lat, lon);
+    renderHourly(wx);
+  }
+}
+
+$('#get').addEventListener('click', ()=>{
+  if(!('geolocation' in navigator)){
+    statusEl.textContent = "この端末は位置情報に未対応です。";
+    return;
+  }
+  showWeatherByGeo();
+});
+</script>
+</body>
+</html>
